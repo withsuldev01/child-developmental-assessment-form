@@ -50,6 +50,7 @@ export interface ConsultationForm {
   meta: {
     startedAt: string | null; // 작성 시작 시각 ISO
     completedAt: string | null; // 작성 완료 시각 ISO
+    submissionId: string | null; // 결과지 Drive 저장의 멱등 키(UUID)
     version: number;
   };
 }
@@ -71,7 +72,12 @@ export function createEmptyForm(): ConsultationForm {
     section04: {},
     section05_lifestyle: { mediaTime: null, mediaTimeOtherText: "" },
     additional: { note: "", hopes: "" },
-    meta: { startedAt: null, completedAt: null, version: FORM_VERSION },
+    meta: {
+      startedAt: null,
+      completedAt: null,
+      submissionId: null,
+      version: FORM_VERSION,
+    },
   };
 }
 

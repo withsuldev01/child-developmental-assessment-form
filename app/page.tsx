@@ -66,9 +66,9 @@ export default function Home() {
               className="mt-0.5"
             />
             <span className="text-sm font-medium leading-relaxed text-zinc-700">
-              개인정보 수집·이용 및 결과 수신에 동의합니다
+              개인정보 수집·이용 및 결과지 센터 보관에 동의합니다
               <span className="mt-1 block text-xs font-normal text-zinc-500">
-                작성 내용은 상담 목적에만 사용됩니다.
+                작성 내용은 상담 목적으로 회사의 보안 Drive에 보관됩니다.
               </span>
             </span>
           </Label>
