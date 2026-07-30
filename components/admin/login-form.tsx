@@ -55,6 +55,11 @@ export function LoginForm() {
           센터 가입하기
         </Link>
       </p>
+      <p className="pt-3 text-center text-xs text-zinc-400">
+        <Link href="/super/login" className="transition-colors hover:text-zinc-600 hover:underline">
+          슈퍼 관리자 로그인
+        </Link>
+      </p>
     </form>
   );
 }
