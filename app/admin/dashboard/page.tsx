@@ -6,6 +6,7 @@ import { signOut } from "@/app/admin/actions";
 import { requireActiveCenterAdmin } from "@/lib/auth";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { Button } from "@/components/ui/button";
+import { DashboardPagination } from "@/components/dashboard-pagination";
 import { PublicFormLink } from "@/components/admin/public-form-link";
 import { SECTION_03_QUESTIONS } from "@/lib/questions";
 
@@ -25,31 +26,64 @@ type Center = {
   public_form_token: string;
 };
 
-export default async function AdminDashboardPage() {
+const PAGE_SIZE = 10;
+
+export default async function AdminDashboardPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ page?: string }>;
+}) {
   await requireActiveCenterAdmin();
+  const { page: pageParam } = await searchParams;
+  const requestedPage = getPage(pageParam);
   const supabase = await createSupabaseServerClient();
-  const [{ data: center, error: centerError }, { data: responses, error: responseError }] =
+  const [{ data: center, error: centerError }, { count, error: countError }] =
     await Promise.all([
       supabase.from("centers").select("id, name, phone, admin_email, public_form_token").maybeSingle(),
       supabase
         .from("survey_responses")
-        .select("id, payload, submitted_at")
-        .order("submitted_at", { ascending: false })
-        .limit(50),
+        .select("id", { count: "exact", head: true }),
     ]);
 
   if (centerError) {
     throw new Error("센터 정보를 불러오지 못했습니다.");
   }
   if (!center) redirect("/admin/setup");
-  if (responseError) {
+  if (countError) {
     throw new Error("설문 응답을 불러오지 못했습니다.");
   }
 
-  return <Dashboard center={center as Center} responses={(responses ?? []) as ResponseRow[]} />;
+  const totalResponses = count ?? 0;
+  const totalPages = Math.max(1, Math.ceil(totalResponses / PAGE_SIZE));
+  const page = Math.min(requestedPage, totalPages);
+  const { data: responses, error: responseError } = await supabase
+    .from("survey_responses")
+    .select("id, payload, submitted_at")
+    .order("submitted_at", { ascending: false })
+    .range((page - 1) * PAGE_SIZE, page * PAGE_SIZE - 1);
+  if (responseError) throw new Error("설문 응답을 불러오지 못했습니다.");
+
+  return (
+    <Dashboard
+      center={center as Center}
+      currentPage={page}
+      responses={(responses ?? []) as ResponseRow[]}
+      totalResponses={totalResponses}
+    />
+  );
 }
 
-function Dashboard({ center, responses }: { center: Center; responses: ResponseRow[] }) {
+function Dashboard({
+  center,
+  currentPage,
+  responses,
+  totalResponses,
+}: {
+  center: Center;
+  currentPage: number;
+  responses: ResponseRow[];
+  totalResponses: number;
+}) {
   return (
     <main className="min-h-dvh bg-stone-50">
       <header className="border-b border-stone-200 bg-white">
@@ -94,14 +128,30 @@ function Dashboard({ center, responses }: { center: Center; responses: ResponseR
               <p className="text-sm font-medium text-orange-700">응답 관리</p>
               <h2 className="mt-1 text-2xl font-bold tracking-tight text-zinc-900">제출된 설문</h2>
             </div>
-            <span className="text-sm text-zinc-500">총 {responses.length}건</span>
+            <span className="text-sm text-zinc-500">총 {totalResponses}건</span>
           </div>
 
-          {responses.length === 0 ? <EmptyResponses /> : <ResponseList responses={responses} />}
+          {responses.length === 0 ? (
+            <EmptyResponses />
+          ) : (
+            <>
+              <ResponseList responses={responses} />
+              <DashboardPagination
+                currentPage={currentPage}
+                pathname="/admin/dashboard"
+                totalItems={totalResponses}
+              />
+            </>
+          )}
         </section>
       </div>
     </main>
   );
+}
+
+function getPage(value?: string) {
+  const page = Number(value);
+  return Number.isInteger(page) && page > 0 ? page : 1;
 }
 
 function EmptyResponses() {
