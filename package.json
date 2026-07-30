@@ -10,12 +10,14 @@
     "google:authorize": "node --env-file=.env.local scripts/create-google-refresh-token.mjs"
   },
   "dependencies": {
+    "@supabase/ssr": "^0.12.4",
+    "@supabase/supabase-js": "^2.111.0",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "googleapis": "^173.0.0",
     "html-to-image": "^1.11.13",
     "lucide-react": "^1.21.0",
-    "next": "16.2.9",
+    "next": "16.2.12",
     "pretendard": "^1.3.9",
     "radix-ui": "^1.6.0",
     "react": "19.2.4",
@@ -30,7 +32,7 @@
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "eslint": "^9",
-    "eslint-config-next": "16.2.9",
+    "eslint-config-next": "16.2.12",
     "tailwindcss": "^4",
     "typescript": "^5"
   }

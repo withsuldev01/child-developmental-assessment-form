@@ -2,12 +2,13 @@ import { Readable } from "node:stream";
 
 import { google } from "googleapis";
 
-export class GoogleDriveConfigurationError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "GoogleDriveConfigurationError";
-  }
-}
+import {
+  WorkspaceConfigurationError,
+  createAuthorizedGoogleClient,
+  getWorkspaceSettings,
+} from "@/lib/workspace-settings";
+
+export { WorkspaceConfigurationError as GoogleDriveConfigurationError } from "@/lib/workspace-settings";
 
 type UploadedReport = {
   fileId: string;
@@ -21,38 +22,28 @@ export type ConsultationRecord = {
   childName: string;
   guardianName: string;
   guardianPhone: string;
+  /** 센터 전용 설문은 센터명, 기존 공통 폼은 "공통 폼"으로 기록한다. */
+  centerName?: string;
 };
 
 function requireEnv(name: string): string {
   const value = process.env[name]?.trim();
   if (!value) {
-    throw new GoogleDriveConfigurationError(`${name} 환경변수가 설정되지 않았습니다.`);
+    throw new WorkspaceConfigurationError(`${name} 환경변수가 설정되지 않았습니다.`);
   }
   return value;
 }
 
-function createOAuthClient() {
-  const auth = new google.auth.OAuth2(
-    requireEnv("GOOGLE_OAUTH_CLIENT_ID"),
-    requireEnv("GOOGLE_OAUTH_CLIENT_SECRET"),
-  );
-  auth.setCredentials({
-    refresh_token: requireEnv("GOOGLE_OAUTH_REFRESH_TOKEN"),
-  });
-
-  return auth;
+async function createDriveClient() {
+  return google.drive({ version: "v3", auth: await createAuthorizedGoogleClient() });
 }
 
-function createDriveClient() {
-  return google.drive({ version: "v3", auth: createOAuthClient() });
+async function createSheetsClient() {
+  return google.sheets({ version: "v4", auth: await createAuthorizedGoogleClient() });
 }
 
-function createSheetsClient() {
-  return google.sheets({ version: "v4", auth: createOAuthClient() });
-}
-
-function createGmailClient() {
-  return google.gmail({ version: "v1", auth: createOAuthClient() });
+async function createGmailClient() {
+  return google.gmail({ version: "v1", auth: await createAuthorizedGoogleClient() });
 }
 
 function buildReportFileName(record: ConsultationRecord): string {
@@ -70,13 +61,16 @@ function buildReportFileName(record: ConsultationRecord): string {
     dateParts.find((item) => item.type === type)?.value;
   const date = `${part("year")}-${part("month")}-${part("day")}`;
   const time = `${part("hour")}-${part("minute")}-${part("second")}`;
-  const childName = record.childName
+  const sanitizeFileNamePart = (value: string) =>
+    value
     .replace(/[\\/:*?"<>|\u0000-\u001F]/g, "-")
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, 60);
+  const centerName = sanitizeFileNamePart(record.centerName ?? "공통 폼");
+  const childName = sanitizeFileNamePart(record.childName);
 
-  return `${date}_${time}_${childName || "이름없음"}_초기 상담 체크리스트.png`;
+  return `${date}_${time}_${centerName || "센터미지정"}_${childName || "이름없음"}_초기 상담 체크리스트.png`;
 }
 
 function escapeDriveQueryValue(value: string): string {
@@ -91,8 +85,8 @@ export async function uploadReportImage(
   image: Buffer,
   record: ConsultationRecord,
 ): Promise<UploadedReport> {
-  const folderId = requireEnv("GOOGLE_DRIVE_FOLDER_ID");
-  const drive = createDriveClient();
+  const { driveFolderId: folderId } = await getWorkspaceSettings();
+  const drive = await createDriveClient();
   const safeSubmissionId = escapeDriveQueryValue(record.submissionId);
 
   const existing = await drive.files.list({
@@ -143,7 +137,7 @@ async function markEmailNotificationSent(
   fileId: string,
   submissionId: string,
 ): Promise<void> {
-  const drive = createDriveClient();
+  const drive = await createDriveClient();
   await drive.files.update({
     fileId,
     requestBody: {
@@ -159,7 +153,7 @@ async function markEmailNotificationSent(
 function getNotificationEmail(): string {
   const email = requireEnv("NOTIFICATION_EMAIL");
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-    throw new GoogleDriveConfigurationError(
+    throw new WorkspaceConfigurationError(
       "NOTIFICATION_EMAIL에 올바른 이메일 주소를 설정해야 합니다.",
     );
   }
@@ -175,12 +169,21 @@ export async function sendSubmissionNotification({
   record,
   driveFileId,
   receptionNumber,
+  recipient: recipientOverride,
+  responseUrl,
 }: {
   record: ConsultationRecord;
   driveFileId: string;
   receptionNumber: string;
+  /** 센터 설문은 서버가 확인한 가입 관리자 이메일을 사용한다. */
+  recipient?: string;
+  /** 관리자 대시보드의 읽기 전용 응답 상세 URL (센터 설문에만 제공). */
+  responseUrl?: string;
 }): Promise<void> {
-  const recipient = getNotificationEmail();
+  const recipient = recipientOverride ?? getNotificationEmail();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipient)) {
+    throw new WorkspaceConfigurationError("알림 수신 이메일 형식이 올바르지 않습니다.");
+  }
   const reportLink = `https://drive.google.com/file/d/${driveFileId}/view`;
   const subject = `[초기 상담 체크리스트] 접수 #${receptionNumber}`;
   const body = [
@@ -190,6 +193,7 @@ export async function sendSubmissionNotification({
     `아동 이름: ${record.childName}`,
     `작성 완료 시각: ${formatCompletedAt(record.completedAt)}`,
     `결과지 보기: ${reportLink}`,
+    ...(responseUrl ? [`설문 상세 보기: ${responseUrl}`] : []),
   ].join("\r\n");
   const raw = Buffer.from(
     [
@@ -203,11 +207,99 @@ export async function sendSubmissionNotification({
     ].join("\r\n"),
   ).toString("base64url");
 
-  await createGmailClient().users.messages.send({
+  const gmail = await createGmailClient();
+  await gmail.users.messages.send({
     userId: "me",
     requestBody: { raw },
   });
   await markEmailNotificationSent(driveFileId, record.submissionId);
+}
+
+/**
+ * 센터 공개 설문 제출 알림. 상세 링크는 로그인한 해당 센터 관리자만 열 수 있다.
+ * 메일 발송 실패는 제출 원본의 저장 결과에 영향을 주지 않도록 호출부에서 처리한다.
+ */
+export async function sendCenterSubmissionEmail({
+  recipient,
+  childName,
+  submittedAt,
+  responseUrl,
+}: {
+  recipient: string;
+  childName: string;
+  submittedAt: string;
+  responseUrl: string;
+}): Promise<void> {
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipient)) {
+    throw new WorkspaceConfigurationError("센터 관리자 이메일 형식이 올바르지 않습니다.");
+  }
+
+  const subject = "[초기 상담 체크리스트] 새 설문이 제출되었습니다";
+  const body = [
+    "새 초기 상담 체크리스트가 제출되었습니다.",
+    "",
+    `아동 이름: ${childName}`,
+    `제출 시각: ${formatCompletedAt(submittedAt)}`,
+    "",
+    `설문 상세 보기: ${responseUrl}`,
+    "",
+    "이 링크는 로그인한 해당 센터 관리자만 열 수 있습니다.",
+  ].join("\r\n");
+  const raw = Buffer.from(
+    [
+      `To: ${recipient}`,
+      `Subject: ${encodeMimeHeader(subject)}`,
+      "MIME-Version: 1.0",
+      "Content-Type: text/plain; charset=UTF-8",
+      "Content-Transfer-Encoding: 8bit",
+      "",
+      body,
+    ].join("\r\n"),
+  ).toString("base64url");
+
+  const gmail = await createGmailClient();
+  await gmail.users.messages.send({
+    userId: "me",
+    requestBody: { raw },
+  });
+}
+
+/** 관리자 대시보드에서 Gmail 연결 상태를 확인하기 위한 테스트 메일. */
+export async function sendCenterNotificationTestEmail({
+  recipient,
+  dashboardUrl,
+}: {
+  recipient: string;
+  dashboardUrl: string;
+}): Promise<void> {
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipient)) {
+    throw new WorkspaceConfigurationError("센터 관리자 이메일 형식이 올바르지 않습니다.");
+  }
+
+  const subject = "[초기 상담 체크리스트] 이메일 알림 테스트";
+  const body = [
+    "센터 관리자 이메일 알림 테스트입니다.",
+    "Gmail 발송 설정이 정상적으로 연결되어 있습니다.",
+    "",
+    `대시보드 열기: ${dashboardUrl}`,
+  ].join("\r\n");
+  const raw = Buffer.from(
+    [
+      `To: ${recipient}`,
+      `Subject: ${encodeMimeHeader(subject)}`,
+      "MIME-Version: 1.0",
+      "Content-Type: text/plain; charset=UTF-8",
+      "Content-Transfer-Encoding: 8bit",
+      "",
+      body,
+    ].join("\r\n"),
+  ).toString("base64url");
+
+  const gmail = await createGmailClient();
+  await gmail.users.messages.send({
+    userId: "me",
+    requestBody: { raw },
+  });
 }
 
 function getSheetRange(sheetName: string, range: string): string {
@@ -220,7 +312,7 @@ type FirstSheet = {
 };
 
 async function getFirstSheet(
-  sheets: ReturnType<typeof createSheetsClient>,
+  sheets: ReturnType<typeof google.sheets>,
   spreadsheetId: string,
 ): Promise<FirstSheet> {
   const spreadsheet = await sheets.spreadsheets.get({
@@ -259,18 +351,18 @@ function formatCompletedAt(value: string): string {
 
 /**
  * 접수대장에는 상담 목록을 확인하는 데 필요한 최소 정보와 결과지 링크만 남긴다.
- * A열에는 관리자가 보기 쉬운 숫자 접수번호를, 숨긴 G열에는 중복 방지용 제출 ID를 남긴다.
+ * A열에는 관리자가 보기 쉬운 숫자 접수번호를, 숨긴 H열에는 중복 방지용 제출 ID를 남긴다.
  */
 export async function appendConsultationRecord(
   record: ConsultationRecord,
   driveFileId: string,
 ): Promise<{ receptionNumber: string }> {
-  const spreadsheetId = requireEnv("GOOGLE_SHEETS_SPREADSHEET_ID");
-  const sheets = createSheetsClient();
+  const { spreadsheetId } = await getWorkspaceSettings();
+  const sheets = await createSheetsClient();
   // 스프레드시트 ID만 설정하면 되도록 첫 번째 탭에 기록한다.
   const firstSheet = await getFirstSheet(sheets, spreadsheetId);
   const sheetName = firstSheet.name;
-  const recordsRange = getSheetRange(sheetName, "A2:G");
+  const recordsRange = getSheetRange(sheetName, "A2:H");
 
   const existing = await sheets.spreadsheets.values.get({
     spreadsheetId,
@@ -289,7 +381,17 @@ export async function appendConsultationRecord(
       return Number.isSafeInteger(value) && value > largest ? value : largest;
     }, 0) + 1;
 
-  const headerRange = getSheetRange(sheetName, "A1:G1");
+  const headerRange = getSheetRange(sheetName, "A1:H1");
+  const canonicalHeader = [
+    "접수번호",
+    "센터명",
+    "작성 완료 시각",
+    "아동 이름",
+    "보호자 이름",
+    "보호자 연락처",
+    "결과지 링크",
+    "제출 ID (관리용)",
+  ];
   const header = await sheets.spreadsheets.values.get({
     spreadsheetId,
     range: headerRange,
@@ -300,25 +402,30 @@ export async function appendConsultationRecord(
       range: headerRange,
       valueInputOption: "RAW",
       requestBody: {
-        values: [
-          [
-            "접수번호",
-            "작성 완료 시각",
-            "아동 이름",
-            "보호자 이름",
-            "보호자 연락처",
-            "결과지 링크",
-            "제출 ID (관리용)",
-          ],
+        values: [canonicalHeader],
+      },
+    });
+  } else if (header.data.values?.[0]?.[1] !== "센터명") {
+    // 이전 양식(A:G)에는 센터 열이 없었다. B열을 삽입하면 기존 접수 데이터는
+    // 그대로 오른쪽으로 이동해 보존되고, 새 행부터 센터명이 함께 기록된다.
+    await sheets.spreadsheets.batchUpdate({
+      spreadsheetId,
+      requestBody: {
+        requests: [
+          {
+            insertDimension: {
+              range: { sheetId: firstSheet.id, dimension: "COLUMNS", startIndex: 1, endIndex: 2 },
+              inheritFromBefore: false,
+            },
+          },
         ],
       },
     });
-  } else if (header.data.values?.[0]?.[6] !== "제출 ID (관리용)") {
     await sheets.spreadsheets.values.update({
       spreadsheetId,
-      range: getSheetRange(sheetName, "G1"),
+      range: headerRange,
       valueInputOption: "RAW",
-      requestBody: { values: [["제출 ID (관리용)"]] },
+      requestBody: { values: [canonicalHeader] },
     });
   }
 
@@ -331,8 +438,8 @@ export async function appendConsultationRecord(
             range: {
               sheetId: firstSheet.id,
               dimension: "COLUMNS",
-              startIndex: 6,
-              endIndex: 7,
+              startIndex: 7,
+              endIndex: 8,
             },
             properties: { hiddenByUser: true },
             fields: "hiddenByUser",
@@ -345,13 +452,14 @@ export async function appendConsultationRecord(
   const reportLink = `https://drive.google.com/file/d/${driveFileId}/view`;
   await sheets.spreadsheets.values.append({
     spreadsheetId,
-    range: getSheetRange(sheetName, "A:G"),
+    range: getSheetRange(sheetName, "A:H"),
     valueInputOption: "USER_ENTERED",
     insertDataOption: "INSERT_ROWS",
     requestBody: {
       values: [
         [
           nextReceptionNumber,
+          record.centerName?.trim() || "공통 폼",
           formatCompletedAt(record.completedAt),
           record.childName,
           record.guardianName,

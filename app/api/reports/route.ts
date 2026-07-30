@@ -7,6 +7,7 @@ import {
   sendSubmissionNotification,
   uploadReportImage,
 } from "@/lib/google-drive";
+import { createSupabaseServiceClient } from "@/lib/supabase/service";
 
 export const runtime = "nodejs";
 
@@ -21,6 +22,13 @@ type GoogleWorkspaceOperation =
   | "drive-upload"
   | "sheets-append"
   | "gmail-send";
+
+type CenterNotificationTarget = {
+  recipient: string;
+  responseId: string;
+  centerName: string;
+  record: ConsultationRecord;
+};
 
 function getGoogleApiErrorDetails(error: unknown) {
   if (typeof error !== "object" || error === null) {
@@ -58,37 +66,6 @@ function logGoogleWorkspaceError(
   console.error(`[reports] Google Workspace ${operation} failed`, details);
 }
 
-function parseRecord(value: FormDataEntryValue | null): ConsultationRecord | null {
-  if (typeof value !== "string") return null;
-
-  try {
-    const parsed = JSON.parse(value) as Partial<ConsultationRecord>;
-    if (
-      typeof parsed.submissionId !== "string" ||
-      typeof parsed.completedAt !== "string" ||
-      Number.isNaN(new Date(parsed.completedAt).getTime()) ||
-      typeof parsed.childName !== "string" ||
-      typeof parsed.guardianName !== "string" ||
-      typeof parsed.guardianPhone !== "string" ||
-      !parsed.childName.trim() ||
-      !parsed.guardianName.trim() ||
-      !parsed.guardianPhone.trim()
-    ) {
-      return null;
-    }
-
-    return {
-      submissionId: parsed.submissionId,
-      completedAt: parsed.completedAt,
-      childName: parsed.childName.trim().slice(0, 100),
-      guardianName: parsed.guardianName.trim().slice(0, 100),
-      guardianPhone: parsed.guardianPhone.trim().slice(0, 30),
-    };
-  } catch {
-    return null;
-  }
-}
-
 export async function POST(request: Request) {
   const contentType = request.headers.get("content-type") ?? "";
   if (!contentType.startsWith("multipart/form-data")) {
@@ -99,7 +76,7 @@ export async function POST(request: Request) {
     const formData = await request.formData();
     const image = formData.get("image");
     const submissionId = formData.get("submissionId");
-    const record = parseRecord(formData.get("record"));
+    const publicFormToken = formData.get("publicFormToken");
 
     if (!image || typeof image === "string") {
       return errorResponse("결과지 이미지가 없습니다.", 400);
@@ -116,15 +93,21 @@ export async function POST(request: Request) {
     ) {
       return errorResponse("제출 정보를 확인할 수 없습니다. 다시 시도해주세요.", 400);
     }
-    if (!record || record.submissionId !== submissionId) {
-      return errorResponse("접수 정보를 확인할 수 없습니다. 다시 시도해주세요.", 400);
+    if (typeof publicFormToken !== "string") {
+      return errorResponse("센터 설문으로 제출된 결과지만 저장할 수 있습니다.", 403);
     }
+    const centerTarget = await getCenterNotificationTarget(publicFormToken, submissionId);
+    if (!centerTarget) {
+      return errorResponse("센터 설문 정보를 확인할 수 없습니다. 다시 제출해주세요.", 403);
+    }
+    // 파일명·접수대장·알림에는 클라이언트 요청이 아니라 이미 저장된 설문 원문만 쓴다.
+    const storageRecord = centerTarget.record;
 
     let uploaded;
     try {
       uploaded = await uploadReportImage(
         Buffer.from(await image.arrayBuffer()),
-        record,
+        storageRecord,
       );
     } catch (error) {
       if (error instanceof GoogleDriveConfigurationError) throw error;
@@ -135,15 +118,28 @@ export async function POST(request: Request) {
       );
     }
 
+    const supabase = createSupabaseServiceClient();
+    const { error: metadataError } = await supabase
+      .from("survey_responses")
+      .update({ report_file_id: uploaded.fileId, report_file_name: uploaded.fileName })
+      .eq("id", centerTarget.responseId);
+    if (metadataError) {
+      console.error("[reports] response file metadata update failed", { code: metadataError.code });
+    }
+
     try {
-      const savedRecord = await appendConsultationRecord(record, uploaded.fileId);
+      const savedRecord = await appendConsultationRecord(storageRecord, uploaded.fileId);
 
       if (!uploaded.notificationSent) {
         try {
           await sendSubmissionNotification({
-            record,
+            record: storageRecord,
             driveFileId: uploaded.fileId,
             receptionNumber: savedRecord.receptionNumber,
+            recipient: centerTarget?.recipient,
+            responseUrl: centerTarget
+              ? `${getRequestOrigin(request)}/admin/responses/${centerTarget.responseId}`
+              : undefined,
           });
         } catch (error) {
           if (error instanceof GoogleDriveConfigurationError) throw error;
@@ -163,7 +159,7 @@ export async function POST(request: Request) {
       );
     }
 
-    return NextResponse.json({ fileId: uploaded.fileId });
+    return NextResponse.json({ fileId: uploaded.fileId, notificationEmailSent: true });
   } catch (error) {
     if (error instanceof GoogleDriveConfigurationError) {
       console.error("[reports] Google Drive configuration error", error.message);
@@ -173,4 +169,67 @@ export async function POST(request: Request) {
     console.error("[reports] Unexpected report request error");
     return errorResponse("관리자에게 전송하지 못했어요. 잠시 후 다시 시도해주세요.", 502);
   }
+}
+
+async function getCenterNotificationTarget(
+  publicFormToken: string,
+  submissionId: string,
+): Promise<CenterNotificationTarget | null> {
+  if (!/^[a-zA-Z0-9]{24,128}$/.test(publicFormToken)) return null;
+
+  const supabase = createSupabaseServiceClient();
+  const { data: center, error: centerError } = await supabase
+    .from("centers")
+    .select("id, name, admin_email")
+    .eq("public_form_token", publicFormToken)
+    .eq("public_form_status", "active")
+    .eq("account_status", "active")
+    .maybeSingle();
+  if (centerError || !center?.admin_email) return null;
+
+  const { data: response, error: responseError } = await supabase
+    .from("survey_responses")
+    .select("id, payload, submitted_at")
+    .eq("center_id", center.id)
+    .eq("submission_id", submissionId)
+    .maybeSingle();
+  if (responseError || !response) return null;
+  const payload = response.payload as {
+    basicInfo?: { childName?: unknown; guardianName?: unknown; guardianPhone?: unknown };
+    meta?: { completedAt?: unknown };
+  };
+  const childName = typeof payload.basicInfo?.childName === "string" ? payload.basicInfo.childName.trim() : "";
+  const guardianName = typeof payload.basicInfo?.guardianName === "string" ? payload.basicInfo.guardianName.trim() : "";
+  const guardianPhone = typeof payload.basicInfo?.guardianPhone === "string" ? payload.basicInfo.guardianPhone.trim() : "";
+  const completedAt = typeof payload.meta?.completedAt === "string" && !Number.isNaN(new Date(payload.meta.completedAt).getTime())
+    ? payload.meta.completedAt
+    : response.submitted_at;
+  if (!childName || !guardianName || !guardianPhone) return null;
+
+  return {
+    recipient: center.admin_email,
+    responseId: response.id,
+    centerName: center.name,
+    record: {
+      submissionId,
+      completedAt,
+      childName: childName.slice(0, 100),
+      guardianName: guardianName.slice(0, 100),
+      guardianPhone: guardianPhone.slice(0, 30),
+      centerName: center.name,
+    },
+  };
+}
+
+function getRequestOrigin(request: Request) {
+  const configuredOrigin = process.env.APP_ORIGIN?.trim();
+  if (configuredOrigin) {
+    try {
+      const url = new URL(configuredOrigin);
+      if (url.protocol === "http:" || url.protocol === "https:") return url.origin;
+    } catch {
+      // 현재 요청 URL을 사용한다.
+    }
+  }
+  return new URL(request.url).origin;
 }

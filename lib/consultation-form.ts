@@ -2,8 +2,8 @@
 
 import * as React from "react";
 
-// PRD §8 데이터 모델. 서버 영속 저장은 1차 범위 외 — sessionStorage에만 보관하고
-// 작성 완료/초기화 시 비운다(FR-12). 키오스크 기기에 개인정보가 잔존하지 않도록 한다.
+// 작성 중인 데이터는 sessionStorage에만 보관하고, 최종 제출 때만 서버에 저장한다.
+// 완료/초기화 시에는 키오스크 기기에 개인정보가 남지 않도록 비운다.
 
 export type Gender = "male" | "female";
 export type YesNo = "yes" | "no";
@@ -51,11 +51,14 @@ export interface ConsultationForm {
     startedAt: string | null; // 작성 시작 시각 ISO
     completedAt: string | null; // 작성 완료 시각 ISO
     submissionId: string | null; // 결과지 Drive 저장의 멱등 키(UUID)
+    publicFormToken: string | null; // 센터 공개 설문 링크 토큰
+    consentAt: string | null; // 센터 설문 개인정보 수집·이용 동의 시각
+    notificationEmailSent: boolean | null; // 제출 뒤 센터 관리자 알림 메일 발송 결과
     version: number;
   };
 }
 
-export const FORM_VERSION = 2;
+export const FORM_VERSION = 3;
 const STORAGE_KEY = "consultation-form";
 
 export function createEmptyForm(): ConsultationForm {
@@ -76,6 +79,11 @@ export function createEmptyForm(): ConsultationForm {
       startedAt: null,
       completedAt: null,
       submissionId: null,
+      // 공개 설문 링크로 시작한 경우에만 기록한다. 서버는 제출 시 이 토큰을 다시
+      // 검증해 응답의 center_id를 결정하므로 클라이언트의 센터 정보는 신뢰하지 않는다.
+      publicFormToken: null,
+      consentAt: null,
+      notificationEmailSent: null,
       version: FORM_VERSION,
     },
   };
@@ -218,5 +226,13 @@ export function useConsultationForm() {
     listeners.forEach((l) => l());
   }, []);
 
-  return { form, update, updateBasicInfo, clear };
+  /** 다른 센터의 공개 링크로 시작하면 이전 작성 내용을 즉시 폐기한다. */
+  const startCenterForm = React.useCallback((publicFormToken: string, consentAt: string) => {
+    const next = createEmptyForm();
+    next.meta.publicFormToken = publicFormToken;
+    next.meta.consentAt = consentAt;
+    setStore(next);
+  }, []);
+
+  return { form, update, updateBasicInfo, clear, startCenterForm };
 }

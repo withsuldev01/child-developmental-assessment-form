@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Sprout, ArrowRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -91,6 +92,12 @@ export default function Home() {
           본 체크리스트는 진단 도구가 아니며, 초기상담 및 검사 방향 설정을 위한
           참고 자료입니다.
         </p>
+        <Link
+          href="/admin/login"
+          className="mt-5 inline-flex min-h-11 items-center rounded-lg px-3 text-xs font-medium text-zinc-500 transition-colors hover:text-zinc-800 focus-visible:ring-3 focus-visible:ring-ring/30 focus-visible:outline-none"
+        >
+          센터 관리자 전용 · 로그인
+        </Link>
       </div>
     </main>
   );

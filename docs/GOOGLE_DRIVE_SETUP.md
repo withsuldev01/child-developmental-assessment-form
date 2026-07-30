@@ -9,7 +9,7 @@
 - Google Workspace 관리자 권한
 - Google Cloud 프로젝트 생성 권한
 - 결과 보관 전용 Workspace 사용자 계정
-  - 예: `assessment-bot@회사도메인`
+  - 예: `pr.seungwoo@with-slv.com` 또는 다른 `@with-slv.com` 계정
   - 이 계정은 결과 보관 공유 드라이브와 접수대장 외의 자료에 접근시키지 않는다.
 - 배포 서비스의 환경변수 설정 권한
 
@@ -90,6 +90,8 @@ cp .env.example .env.local
 GOOGLE_OAUTH_CLIENT_ID="3단계의 Client ID"
 GOOGLE_OAUTH_CLIENT_SECRET="3단계의 Client secret"
 GOOGLE_OAUTH_REFRESH_TOKEN=""
+# 슈퍼 관리자 화면에서 Google 계정을 재연결할 때 필요
+WORKSPACE_TOKEN_ENCRYPTION_KEY="32바이트 base64 값"
 GOOGLE_DRIVE_FOLDER_ID="1단계에서 복사한 결과지 폴더 ID"
 GOOGLE_SHEETS_SPREADSHEET_ID="1단계에서 복사한 접수대장 ID"
 NOTIFICATION_EMAIL="알림을 받을 관리자 이메일 주소 1개"
@@ -116,6 +118,7 @@ OAuth 리프레시 토큰은 서버가 사람이 없는 상황에서도 새 액�
 GOOGLE_OAUTH_CLIENT_ID="..."
 GOOGLE_OAUTH_CLIENT_SECRET="..."
 GOOGLE_OAUTH_REFRESH_TOKEN="..."
+WORKSPACE_TOKEN_ENCRYPTION_KEY="..."
 GOOGLE_DRIVE_FOLDER_ID="..."
 GOOGLE_SHEETS_SPREADSHEET_ID="..."
 NOTIFICATION_EMAIL="admin@company.com"
