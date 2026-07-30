@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import {
   ArrowLeft,
   CircleCheckBig,
+  CloudUpload,
   FileText,
   ImageDown,
   RotateCcw,
@@ -26,6 +27,8 @@ import {
 
 const PREV_STEP = "/review";
 
+type DriveSaveState = "preparing" | "saving" | "saved" | "error";
+
 export default function CompletePage() {
   const router = useRouter();
   const { form, update, clear } = useConsultationForm();
@@ -37,20 +40,28 @@ export default function CompletePage() {
   const [imageSharing, setImageSharing] = React.useState(false);
   const [imageError, setImageError] = React.useState(false);
   const [shareError, setShareError] = React.useState(false);
+  const [driveSaveState, setDriveSaveState] =
+    React.useState<DriveSaveState>("preparing");
+  const [driveSaveError, setDriveSaveError] = React.useState("");
   const imageSourceRef = React.useRef<HTMLDivElement>(null);
+  const uploadAttemptedRef = React.useRef<string | null>(null);
   const reportImageFileName = React.useMemo(
     () => buildReportImageFileName(form),
     [form],
   );
 
-  // 완료 시각을 한 번 기록(작성일/PDF 표기용). 이미 있으면 그대로 둔다.
+  // 완료 시각과 제출 ID를 한 번 기록한다. 제출 ID는 Drive 저장 재시도의 중복을 막는다.
   React.useEffect(() => {
     update((prev) =>
-      prev.meta.completedAt
+      prev.meta.completedAt && prev.meta.submissionId
         ? prev
         : {
             ...prev,
-            meta: { ...prev.meta, completedAt: new Date().toISOString() },
+            meta: {
+              ...prev.meta,
+              completedAt: prev.meta.completedAt ?? new Date().toISOString(),
+              submissionId: prev.meta.submissionId ?? window.crypto.randomUUID(),
+            },
           },
     );
   }, [update]);
@@ -65,6 +76,8 @@ export default function CompletePage() {
       setImagePreparing(true);
       setImagePrepareError(false);
       setShareError(false);
+      setDriveSaveState("preparing");
+      setDriveSaveError("");
 
       void createReportImageFile(source, reportImageFileName)
         .then((file) => {
@@ -83,6 +96,75 @@ export default function CompletePage() {
       window.cancelAnimationFrame(frame);
     };
   }, [form, reportImageFileName]);
+
+  const uploadToCenterDrive = React.useCallback(
+    async (file: File, submissionId: string) => {
+      try {
+        setDriveSaveError("");
+        setDriveSaveState("saving");
+
+        const body = new FormData();
+        // 파일명에도 개인정보가 실리지 않도록 전송 시에는 고정 파일명을 사용한다.
+        body.append("image", file, "initial-consultation.png");
+        body.append("submissionId", submissionId);
+        body.append(
+          "record",
+          JSON.stringify({
+            submissionId,
+            completedAt: form.meta.completedAt,
+            childName: form.basicInfo.childName,
+            guardianName: form.basicInfo.guardianName,
+            guardianPhone: form.basicInfo.guardianPhone,
+          }),
+        );
+
+        const response = await fetch("/api/reports", {
+          method: "POST",
+          body,
+        });
+        const result = (await response.json().catch(() => null)) as {
+          message?: string;
+        } | null;
+
+        if (!response.ok) {
+          throw new Error(result?.message ?? "관리자에게 전송하지 못했어요.");
+        }
+
+        setDriveSaveState("saved");
+      } catch (error) {
+        setDriveSaveState("error");
+        setDriveSaveError(
+          error instanceof Error
+            ? error.message
+            : "관리자에게 전송하지 못했어요. 다시 시도해주세요.",
+        );
+      }
+    },
+    [form],
+  );
+
+  // 이미지 준비가 끝나면 결과지를 자동으로 센터 Drive에 저장한다.
+  React.useEffect(() => {
+    const submissionId = form.meta.submissionId;
+    if (
+      !submissionId ||
+      !reportImageFile ||
+      imagePreparing ||
+      imagePrepareError ||
+      uploadAttemptedRef.current === submissionId
+    ) {
+      return;
+    }
+
+    uploadAttemptedRef.current = submissionId;
+    void uploadToCenterDrive(reportImageFile, submissionId);
+  }, [
+    form.meta.submissionId,
+    imagePrepareError,
+    imagePreparing,
+    reportImageFile,
+    uploadToCenterDrive,
+  ]);
 
   function handleReset() {
     clear();
@@ -123,6 +205,12 @@ export default function CompletePage() {
     }
   }
 
+  function handleRetryDriveSave() {
+    if (!reportImageFile || !form.meta.submissionId) return;
+    uploadAttemptedRef.current = null;
+    void uploadToCenterDrive(reportImageFile, form.meta.submissionId);
+  }
+
   return (
     <>
       {/* 완료 화면 (인쇄 시에는 오버레이만 출력되도록 숨김) */}
@@ -156,10 +244,39 @@ export default function CompletePage() {
               작성이 완료되었어요
             </h2>
             <p className="mt-3 text-sm leading-relaxed text-zinc-600">
-              아래 버튼을 눌러 작성 내용을 결과 문서로 확인하고,
+              작성 내용은 관리자에게 자동으로 전달됩니다.
               <br />
-              PDF 또는 이미지로 저장해 보호자·상담사에게 공유하세요.
+              아래 버튼으로 보호자·상담사에게 별도로 공유할 수 있어요.
             </p>
+
+            <div
+              role="status"
+              aria-live="polite"
+              className="mt-5 w-full max-w-xs rounded-2xl border border-orange-100 bg-white/80 px-4 py-3 text-left shadow-sm"
+            >
+              <div className="flex items-center gap-2.5">
+                <CloudUpload className="size-5 shrink-0 text-primary" />
+                <p className="text-sm font-bold leading-relaxed text-zinc-800">
+                  {driveSaveState === "preparing"
+                    ? "관리자에게 전송 준비 중이에요…"
+                    : driveSaveState === "saving"
+                      ? "관리자에게 전송 중이에요…"
+                      : driveSaveState === "saved"
+                        ? "전송이 완료되었어요."
+                        : driveSaveError}
+                </p>
+              </div>
+              {driveSaveState === "error" && reportImageFile && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={handleRetryDriveSave}
+                  className="mt-3 h-10 w-full rounded-xl border-orange-200 text-sm font-bold text-primary hover:bg-orange-50"
+                >
+                  다시 전송하기
+                </Button>
+              )}
+            </div>
 
             <Button
               type="button"
@@ -222,6 +339,9 @@ export default function CompletePage() {
               type="button"
               variant="ghost"
               onClick={handleReset}
+              disabled={
+                driveSaveState === "preparing" || driveSaveState === "saving"
+              }
               className="h-12 w-full gap-2 rounded-2xl text-base font-semibold text-zinc-500 hover:bg-white/60 hover:text-zinc-700"
             >
               <RotateCcw className="size-4" strokeWidth={2.2} />
