@@ -1,8 +1,10 @@
 "use server";
 
 import { redirect } from "next/navigation";
+import { revalidatePath } from "next/cache";
 
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { sendCenterNotificationTestEmail } from "@/lib/google-drive";
 
 export type AuthActionState = {
   error?: string;
@@ -126,6 +128,85 @@ export async function signOut() {
   const supabase = await createSupabaseServerClient();
   await supabase.auth.signOut();
   redirect("/admin/login");
+}
+
+export async function regeneratePublicFormLink(): Promise<AuthActionState> {
+  const supabase = await createSupabaseServerClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) return { error: "로그인 시간이 만료됐어요. 다시 로그인해주세요." };
+
+  const token = crypto.randomUUID().replaceAll("-", "");
+  const { error } = await supabase
+    .from("centers")
+    .update({ public_form_token: token, public_form_status: "active" })
+    .eq("owner_id", user.id);
+
+  if (error) {
+    console.error("[admin] form link regeneration failed", { code: error.code });
+    return { error: "설문 링크를 재발급하지 못했어요. 잠시 뒤 다시 시도해주세요." };
+  }
+
+  revalidatePath("/admin/dashboard");
+  return { success: "새 설문 링크를 만들었어요. 이전 링크는 바로 사용할 수 없게 됩니다." };
+}
+
+/** 로그인한 센터 관리자에게만 테스트 이메일을 발송한다. */
+export async function sendTestNotificationEmail(
+  _previousState: AuthActionState,
+  _formData: FormData,
+): Promise<AuthActionState> {
+  void _previousState;
+  void _formData;
+  const supabase = await createSupabaseServerClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) return { error: "로그인 시간이 만료됐어요. 다시 로그인해주세요." };
+
+  const { data: center, error } = await supabase
+    .from("centers")
+    .select("admin_email")
+    .eq("owner_id", user.id)
+    .maybeSingle();
+  if (error || !center?.admin_email) {
+    console.error("[admin] test email recipient lookup failed", { code: error?.code });
+    return { error: "관리자 이메일 정보를 찾지 못했어요." };
+  }
+
+  try {
+    await sendCenterNotificationTestEmail({
+      recipient: center.admin_email,
+      dashboardUrl: `${getAppOrigin()}/admin/dashboard`,
+    });
+    console.info("[admin] notification test email sent", { provider: "gmail-api" });
+    return { success: "테스트 이메일을 발송했어요. 받은편지함과 스팸함을 확인해주세요." };
+  } catch (caught) {
+    const details = caught as { code?: unknown; response?: { status?: unknown; data?: { error?: unknown } } };
+    console.error("[admin] notification test email failed", {
+      provider: "gmail-api",
+      errorCode: typeof details.code === "string" ? details.code : undefined,
+      httpStatus: typeof details.response?.status === "number" ? details.response.status : undefined,
+      googleError: typeof details.response?.data?.error === "string" ? details.response.data.error : undefined,
+    });
+    return {
+      error: "테스트 이메일을 보내지 못했어요. 개발 서버 로그의 [admin] notification test email failed 항목을 확인해주세요.",
+    };
+  }
+}
+
+function getAppOrigin() {
+  const configuredOrigin = process.env.APP_ORIGIN?.trim();
+  if (configuredOrigin) {
+    try {
+      const url = new URL(configuredOrigin);
+      if (url.protocol === "http:" || url.protocol === "https:") return url.origin;
+    } catch {
+      // 개발 환경 기본 주소를 사용한다.
+    }
+  }
+  return "http://localhost:3000";
 }
 
 export async function changePassword(

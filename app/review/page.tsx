@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { useRouter } from "next/navigation";
-import { ArrowLeft, ArrowRight, Check, Pencil } from "lucide-react";
+import { ArrowLeft, ArrowRight, Check, Pencil, Send } from "lucide-react";
 
 import { StepProgress } from "@/components/step-progress";
 import { Button } from "@/components/ui/button";
@@ -31,16 +31,73 @@ function formatBirth(iso: string | null): string {
 
 export default function ReviewPage() {
   const router = useRouter();
-  const { form } = useConsultationForm();
+  const { form, update } = useConsultationForm();
   const bi = form.basicInfo;
+  const [submitError, setSubmitError] = React.useState("");
+  const [submitting, setSubmitting] = React.useState(false);
+  const [confirmOpen, setConfirmOpen] = React.useState(false);
   const age = calcAge(bi.birthDate);
 
   const domains = getSelectedDomains(form.section03);
   const yes02 = SECTION_02_QUESTIONS.filter((q) => form.section02[q.id] === "yes");
   const yes03 = SECTION_03_QUESTIONS.filter((q) => form.section03[q.id] === "yes");
 
+  async function submit() {
+    // 기존 현장 기기 흐름은 결과지 생성만 유지한다. 공개 센터 링크로 시작한 폼은
+    // 반드시 서버 저장에 성공한 뒤 완료 화면으로 이동한다.
+    if (!form.meta.publicFormToken) {
+      router.push(NEXT_STEP);
+      return;
+    }
+    const submissionId = form.meta.submissionId ?? window.crypto.randomUUID();
+    const completedAt = form.meta.completedAt ?? new Date().toISOString();
+    const submittedForm = {
+      ...form,
+      meta: { ...form.meta, submissionId, completedAt },
+    };
+
+    try {
+      setSubmitError("");
+      setSubmitting(true);
+      const response = await fetch("/api/survey-responses", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          publicFormToken: form.meta.publicFormToken,
+          form: submittedForm,
+        }),
+      });
+      const result = (await response.json().catch(() => null)) as { message?: string; notificationEmailSent?: boolean } | null;
+      if (!response.ok) throw new Error(result?.message ?? "설문을 저장하지 못했어요.");
+
+      update(() => ({
+        ...submittedForm,
+        meta: {
+          ...submittedForm.meta,
+          notificationEmailSent:
+            typeof result?.notificationEmailSent === "boolean"
+              ? result.notificationEmailSent
+              : null,
+        },
+      }));
+      router.push(NEXT_STEP);
+    } catch (error) {
+      setSubmitError(
+        error instanceof Error ? error.message : "설문을 저장하지 못했어요. 다시 시도해주세요.",
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  function requestSubmit() {
+    if (form.meta.publicFormToken) setConfirmOpen(true);
+    else void submit();
+  }
+
   return (
-    <main className="flex min-h-dvh flex-col bg-linear-to-b from-amber-50 via-orange-50/50 to-rose-50">
+    <>
+      <main className="flex min-h-dvh flex-col bg-linear-to-b from-amber-50 via-orange-50/50 to-rose-50">
       {/* 헤더 */}
       <header className="sticky top-0 z-10 border-b border-orange-100/70 bg-amber-50/80 pt-[env(safe-area-inset-top)] backdrop-blur-sm">
         <div className="mx-auto flex w-full max-w-md items-center gap-2 px-4 py-3">
@@ -178,6 +235,12 @@ export default function ReviewPage() {
           본 체크리스트는 초기상담 및 검사 방향 설정을 위한 참고자료이며, 자동
           점수화나 진단을 제공하지 않습니다.
         </p>
+        {form.meta.publicFormToken && (
+          <p className="mt-3 rounded-xl bg-orange-100/70 px-3 py-2.5 text-xs leading-relaxed text-orange-900">
+            제출한 내용은 해당 센터에 안전하게 저장되며, 가입된 센터 관리자에게 새 응답 알림이 전송됩니다.
+          </p>
+        )}
+        {submitError && <p role="alert" className="mt-3 px-1 text-sm leading-relaxed text-red-700">{submitError}</p>}
       </div>
 
       {/* 하단 고정 CTA */}
@@ -185,15 +248,41 @@ export default function ReviewPage() {
         <div className="mx-auto w-full max-w-md px-5 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))]">
           <Button
             type="button"
-            onClick={() => router.push(NEXT_STEP)}
+            onClick={requestSubmit}
+            disabled={submitting}
             className="h-14 w-full gap-2 rounded-2xl text-[1.05rem] font-semibold shadow-lg shadow-orange-900/15 hover:bg-orange-800"
           >
-            제출하고 완료
+            {submitting ? "제출 중..." : "제출하고 완료"}
             <ArrowRight className="size-5" strokeWidth={2.2} />
           </Button>
         </div>
       </div>
-    </main>
+      </main>
+
+      {confirmOpen && (
+        <div className="fixed inset-0 z-50 flex items-end bg-zinc-950/35 p-4 sm:items-center sm:justify-center" role="presentation">
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="submit-confirmation-title"
+            aria-describedby="submit-confirmation-description"
+            className="w-full max-w-sm rounded-3xl bg-white p-6 shadow-2xl shadow-zinc-950/25"
+          >
+            <span className="flex size-12 items-center justify-center rounded-2xl bg-primary/10 text-primary">
+              <Send className="size-6" />
+            </span>
+            <h2 id="submit-confirmation-title" className="mt-5 text-xl font-bold text-zinc-900">센터에 설문을 제출할까요?</h2>
+            <p id="submit-confirmation-description" className="mt-3 text-sm leading-relaxed text-zinc-600">
+              제출한 내용은 해당 센터에 저장되고, 가입된 센터 관리자에게 새 응답 알림이 전송됩니다. 제출 후에는 답변을 수정할 수 없어요.
+            </p>
+            <div className="mt-6 grid grid-cols-2 gap-3">
+              <Button type="button" variant="outline" onClick={() => setConfirmOpen(false)} disabled={submitting} className="h-12 rounded-xl">계속 수정하기</Button>
+              <Button type="button" onClick={() => { setConfirmOpen(false); void submit(); }} disabled={submitting} className="h-12 rounded-xl">{submitting ? "제출 중..." : "제출하기"}</Button>
+            </div>
+          </section>
+        </div>
+      )}
+    </>
   );
 }
 

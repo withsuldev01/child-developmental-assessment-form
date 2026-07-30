@@ -6,6 +6,8 @@ import { signOut } from "@/app/admin/actions";
 import { requireAdmin } from "@/lib/auth";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { Button } from "@/components/ui/button";
+import { PublicFormLink } from "@/components/admin/public-form-link";
+import { SECTION_03_QUESTIONS } from "@/lib/questions";
 
 export const dynamic = "force-dynamic";
 
@@ -19,6 +21,8 @@ type Center = {
   id: string;
   name: string;
   phone: string;
+  admin_email: string;
+  public_form_token: string;
 };
 
 export default async function AdminDashboardPage() {
@@ -26,7 +30,7 @@ export default async function AdminDashboardPage() {
   const supabase = await createSupabaseServerClient();
   const [{ data: center, error: centerError }, { data: responses, error: responseError }] =
     await Promise.all([
-      supabase.from("centers").select("id, name, phone").maybeSingle(),
+      supabase.from("centers").select("id, name, phone, admin_email, public_form_token").maybeSingle(),
       supabase
         .from("survey_responses")
         .select("id, payload, submitted_at")
@@ -75,10 +79,14 @@ function Dashboard({ center, responses }: { center: Center; responses: ResponseR
             <h2 className="text-xl font-bold text-zinc-900">{center.name}</h2>
             <p className="text-sm text-zinc-600">문의 {center.phone}</p>
           </div>
-          <p className="mt-4 text-sm leading-relaxed text-zinc-500">
-            공개 설문 링크와 응답 저장 연결은 다음 단계에서 추가됩니다. 현재는 관리자 계정과 센터별 응답 열람 권한이 설정되어 있어요.
+          <p className="mt-3 text-sm text-zinc-600">
+            관리자 이메일 <span className="font-medium text-zinc-800">{center.admin_email}</span>
           </p>
         </section>
+
+        <div className="mt-5">
+          <PublicFormLink token={center.public_form_token} />
+        </div>
 
         <section className="mt-7">
           <div className="flex items-end justify-between gap-4">
@@ -123,9 +131,9 @@ function ResponseList({ responses }: { responses: ResponseRow[] }) {
             <li key={response.id}>
               <Link href={`/admin/responses/${response.id}`} className="flex items-center justify-between gap-4 px-5 py-4 transition-colors hover:bg-orange-50/50">
                 <div className="min-w-0 sm:grid sm:flex-1 sm:grid-cols-[minmax(9rem,1fr)_minmax(9rem,1fr)_11rem] sm:gap-4">
-                  <p className="truncate font-semibold text-zinc-900">{summary.childName}</p>
+                  <div className="min-w-0"><p className="truncate font-semibold text-zinc-900">{summary.childName}</p><p className="mt-1 truncate text-xs text-zinc-500">{summary.age}</p></div>
                   <p className="mt-1 truncate text-sm text-zinc-600 sm:mt-0">{summary.guardianName}</p>
-                  <p className="mt-1 text-sm text-zinc-500 sm:mt-0">{formatSubmittedAt(response.submitted_at)}</p>
+                  <div className="mt-1 sm:mt-0"><p className="text-sm text-zinc-500">{formatSubmittedAt(response.submitted_at)}</p><p className="mt-1 truncate text-xs text-orange-700">{summary.screeningSummary}</p></div>
                 </div>
                 <ExternalLink className="size-4 shrink-0 text-zinc-400" />
               </Link>
@@ -138,14 +146,30 @@ function ResponseList({ responses }: { responses: ResponseRow[] }) {
 }
 
 function responseSummary(payload: unknown) {
-  if (!payload || typeof payload !== "object") return { childName: "이름 미입력", guardianName: "보호자 정보 없음" };
+  if (!payload || typeof payload !== "object") return { childName: "이름 미입력", guardianName: "보호자 정보 없음", age: "생년월일 미입력", screeningSummary: "선별 결과 없음" };
   const basicInfo = (payload as { basicInfo?: unknown }).basicInfo;
-  if (!basicInfo || typeof basicInfo !== "object") return { childName: "이름 미입력", guardianName: "보호자 정보 없음" };
-  const info = basicInfo as { childName?: unknown; guardianName?: unknown };
+  if (!basicInfo || typeof basicInfo !== "object") return { childName: "이름 미입력", guardianName: "보호자 정보 없음", age: "생년월일 미입력", screeningSummary: "선별 결과 없음" };
+  const info = basicInfo as { childName?: unknown; guardianName?: unknown; birthDate?: unknown };
+  const screening = (payload as { section03?: unknown }).section03;
+  const section03 = screening && typeof screening === "object" ? screening as Record<string, unknown> : {};
+  const selected = SECTION_03_QUESTIONS.filter((question) => section03[question.id] === "yes").map((question) => question.shortLabel);
   return {
     childName: typeof info.childName === "string" && info.childName.trim() ? info.childName : "이름 미입력",
     guardianName: typeof info.guardianName === "string" && info.guardianName.trim() ? info.guardianName : "보호자 정보 없음",
+    age: typeof info.birthDate === "string" && info.birthDate ? `${info.birthDate} · ${formatAge(info.birthDate)}` : "생년월일 미입력",
+    screeningSummary: selected.length > 0 ? `선별: ${selected.join(", ")}` : "선별: 해당 없음",
   };
+}
+
+function formatAge(birthDate: string) {
+  const birth = new Date(`${birthDate}T00:00:00`);
+  const now = new Date();
+  if (Number.isNaN(birth.getTime()) || birth > now) return "나이 미확인";
+  let years = now.getFullYear() - birth.getFullYear();
+  let months = now.getMonth() - birth.getMonth();
+  if (now.getDate() < birth.getDate()) months -= 1;
+  if (months < 0) { years -= 1; months += 12; }
+  return `만 ${years}세 ${months}개월`;
 }
 
 function formatSubmittedAt(value: string) {

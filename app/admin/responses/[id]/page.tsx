@@ -3,8 +3,16 @@ import { ArrowLeft } from "lucide-react";
 import { notFound } from "next/navigation";
 
 import { Button } from "@/components/ui/button";
+import { ResponsePdfActions } from "@/components/admin/response-pdf-actions";
 import { requireAdmin } from "@/lib/auth";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import type { ConsultationForm } from "@/lib/consultation-form";
+import {
+  DOMAIN_TITLES,
+  SECTION_02_QUESTIONS,
+  SECTION_03_QUESTIONS,
+  SECTION_04_QUESTIONS,
+} from "@/lib/questions";
 
 export const dynamic = "force-dynamic";
 
@@ -49,6 +57,7 @@ export default async function ResponseDetailPage({
   if (error || !response) notFound();
   const payload = (response.payload ?? {}) as ResponsePayload;
   const basicInfo = payload.basicInfo ?? {};
+  const printableForm = toPrintableForm(payload, response.started_at, response.submitted_at);
 
   return (
     <main className="min-h-dvh bg-stone-50 px-5 py-8 sm:px-8">
@@ -56,14 +65,17 @@ export default async function ResponseDetailPage({
         <Button asChild variant="ghost" className="-ml-3 rounded-lg">
           <Link href="/admin/dashboard"><ArrowLeft className="size-4" />제출된 설문</Link>
         </Button>
-        <div className="mt-5 flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
+        <div className="mt-5 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
           <div>
             <p className="text-sm font-medium text-orange-700">설문 응답</p>
             <h1 className="mt-1 text-2xl font-bold tracking-tight text-zinc-900">
               {basicInfo.childName?.trim() || "이름 미입력"}
             </h1>
           </div>
-          <p className="text-sm text-zinc-500">제출 {formatDate(response.submitted_at)}</p>
+          <div className="flex flex-wrap items-center gap-3">
+            <p className="text-sm text-zinc-500">제출 {formatDate(response.submitted_at)}</p>
+            <ResponsePdfActions form={printableForm} />
+          </div>
         </div>
 
         <section className="mt-6 rounded-2xl border border-stone-200 bg-white p-5 shadow-sm sm:p-6">
@@ -94,14 +106,55 @@ export default async function ResponseDetailPage({
           )}
         </section>
 
+        <AnswerSection title="02. 초기 상담 기본 확인" questions={SECTION_02_QUESTIONS} answers={payload.section02} />
+        <AnswerSection title="03. 주호소 영역 빠른 선별" questions={SECTION_03_QUESTIONS} answers={payload.section03} />
+        {Object.entries(SECTION_04_QUESTIONS).map(([domain, questions]) => {
+          const answers = payload.section04?.[domain];
+          if (!answers) return null;
+          return <AnswerSection key={domain} title={`04. ${DOMAIN_TITLES[domain as keyof typeof DOMAIN_TITLES]}`} questions={questions} answers={answers} />;
+        })}
         <section className="mt-5 rounded-2xl border border-stone-200 bg-white p-5 shadow-sm sm:p-6">
-          <h2 className="text-base font-bold text-zinc-900">원본 응답</h2>
-          <p className="mt-1 text-sm leading-relaxed text-zinc-600">상세 문항 표시와 PDF 다운로드는 설문 저장 연결 단계에서 추가됩니다.</p>
-          <pre className="mt-4 max-h-96 overflow-auto rounded-xl bg-stone-950 p-4 text-xs leading-relaxed whitespace-pre-wrap break-all text-stone-100">{JSON.stringify(payload, null, 2)}</pre>
+          <h2 className="text-base font-bold text-zinc-900">05. 생활습관 확인</h2>
+          <dl className="mt-4"><Info label="하루 평균 미디어 시청 시간" value={mediaTimeLabel(payload.section05_lifestyle)} /></dl>
         </section>
       </div>
     </main>
   );
+}
+
+function toPrintableForm(
+  payload: ResponsePayload,
+  startedAt: string | null,
+  submittedAt: string,
+): ConsultationForm {
+  return {
+    basicInfo: {
+      childName: payload.basicInfo?.childName ?? "",
+      gender: payload.basicInfo?.gender ?? null,
+      birthDate: payload.basicInfo?.birthDate ?? null,
+      guardianName: payload.basicInfo?.guardianName ?? "",
+      guardianPhone: payload.basicInfo?.guardianPhone ?? "",
+    },
+    section02: payload.section02 ?? {},
+    section03: payload.section03 ?? {},
+    section04: payload.section04 ?? {},
+    section05_lifestyle: {
+      mediaTime: payload.section05_lifestyle?.mediaTime as ConsultationForm["section05_lifestyle"]["mediaTime"],
+      mediaTimeOtherText: payload.section05_lifestyle?.mediaTimeOtherText ?? "",
+    },
+    additional: {
+      note: payload.additional?.note ?? "",
+      hopes: payload.additional?.hopes ?? "",
+    },
+    meta: {
+      startedAt,
+      completedAt: submittedAt,
+      submissionId: null,
+      publicFormToken: null,
+      notificationEmailSent: null,
+      version: 3,
+    },
+  };
 }
 
 function Info({ label, value }: { label: string; value?: string | null }) {
@@ -110,6 +163,32 @@ function Info({ label, value }: { label: string; value?: string | null }) {
 
 function TextAnswer({ label, value, className = "" }: { label: string; value: string; className?: string }) {
   return <div className={className}><h3 className="text-sm font-semibold text-zinc-800">{label}</h3><p className="mt-2 whitespace-pre-wrap text-sm leading-relaxed text-zinc-600">{value}</p></div>;
+}
+
+function AnswerSection({
+  title,
+  questions,
+  answers,
+}: {
+  title: string;
+  questions: { id: string; text: string }[];
+  answers?: Record<string, "yes" | "no">;
+}) {
+  return (
+    <section className="mt-5 rounded-2xl border border-stone-200 bg-white p-5 shadow-sm sm:p-6">
+      <h2 className="text-base font-bold text-zinc-900">{title}</h2>
+      <ul className="mt-4 divide-y divide-stone-100">
+        {questions.map((question) => (
+          <li key={question.id} className="flex items-start justify-between gap-5 py-3 first:pt-0 last:pb-0">
+            <p className="text-sm leading-relaxed text-zinc-700">{question.text}</p>
+            <span className={answers?.[question.id] === "yes" ? "shrink-0 rounded-full bg-orange-100 px-2.5 py-1 text-xs font-bold text-orange-800" : "shrink-0 rounded-full bg-stone-100 px-2.5 py-1 text-xs font-bold text-zinc-500"}>
+              {answers?.[question.id] === "yes" ? "예" : answers?.[question.id] === "no" ? "아니요" : "미작성"}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
 }
 
 function yesCount(answers?: Record<string, "yes" | "no">) {

@@ -45,6 +45,7 @@ export default function CompletePage() {
   const [driveSaveError, setDriveSaveError] = React.useState("");
   const imageSourceRef = React.useRef<HTMLDivElement>(null);
   const uploadAttemptedRef = React.useRef<string | null>(null);
+  const isCenterSubmission = Boolean(form.meta.publicFormToken);
   const reportImageFileName = React.useMemo(
     () => buildReportImageFileName(form),
     [form],
@@ -69,6 +70,14 @@ export default function CompletePage() {
   React.useEffect(() => {
     const source = imageSourceRef.current;
     if (!source) return;
+    // 저장·이메일 발송 결과만 바뀌어도 폼 객체가 갱신된다. 같은 제출본은 이미
+    // 업로드를 시작했다면 이미지 생성 상태를 다시 초기화하지 않는다.
+    if (
+      form.meta.submissionId &&
+      uploadAttemptedRef.current === form.meta.submissionId
+    ) {
+      return;
+    }
 
     let cancelled = false;
     const frame = window.requestAnimationFrame(() => {
@@ -107,6 +116,9 @@ export default function CompletePage() {
         // 파일명에도 개인정보가 실리지 않도록 전송 시에는 고정 파일명을 사용한다.
         body.append("image", file, "initial-consultation.png");
         body.append("submissionId", submissionId);
+        if (form.meta.publicFormToken) {
+          body.append("publicFormToken", form.meta.publicFormToken);
+        }
         body.append(
           "record",
           JSON.stringify({
@@ -124,12 +136,23 @@ export default function CompletePage() {
         });
         const result = (await response.json().catch(() => null)) as {
           message?: string;
+          notificationEmailSent?: boolean;
         } | null;
 
         if (!response.ok) {
           throw new Error(result?.message ?? "관리자에게 전송하지 못했어요.");
         }
 
+        update((prev) => ({
+          ...prev,
+          meta: {
+            ...prev.meta,
+            notificationEmailSent:
+              typeof result?.notificationEmailSent === "boolean"
+                ? result.notificationEmailSent
+                : prev.meta.notificationEmailSent,
+          },
+        }));
         setDriveSaveState("saved");
       } catch (error) {
         setDriveSaveState("error");
@@ -140,10 +163,10 @@ export default function CompletePage() {
         );
       }
     },
-    [form],
+    [form, update],
   );
 
-  // 이미지 준비가 끝나면 결과지를 자동으로 센터 Drive에 저장한다.
+  // 이미지 준비가 끝나면 결과지를 Drive와 접수대장에 자동 저장한다.
   React.useEffect(() => {
     const submissionId = form.meta.submissionId;
     if (
@@ -168,7 +191,7 @@ export default function CompletePage() {
 
   function handleReset() {
     clear();
-    router.push("/");
+    router.push(form.meta.publicFormToken ? `/form/${form.meta.publicFormToken}` : "/");
   }
 
   async function handleSaveImage() {
@@ -262,10 +285,20 @@ export default function CompletePage() {
                     : driveSaveState === "saving"
                       ? "관리자에게 전송 중이에요…"
                       : driveSaveState === "saved"
-                        ? "전송이 완료되었어요."
+                        ? "결과지와 접수대장 저장이 완료되었어요."
                         : driveSaveError}
                 </p>
               </div>
+              {isCenterSubmission && form.meta.notificationEmailSent === true && (
+                <p className="mt-2 text-xs leading-relaxed text-emerald-800">
+                  센터 관리자 이메일로 설문 상세 링크를 전송했어요.
+                </p>
+              )}
+              {isCenterSubmission && form.meta.notificationEmailSent === false && (
+                <p className="mt-2 text-xs leading-relaxed text-amber-800">
+                  설문은 센터에 저장됐지만 관리자 이메일 알림은 전송되지 않았어요.
+                </p>
+              )}
               {driveSaveState === "error" && reportImageFile && (
                 <Button
                   type="button"

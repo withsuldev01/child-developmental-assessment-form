@@ -7,6 +7,7 @@ import {
   sendSubmissionNotification,
   uploadReportImage,
 } from "@/lib/google-drive";
+import { createSupabaseServiceClient } from "@/lib/supabase/service";
 
 export const runtime = "nodejs";
 
@@ -21,6 +22,12 @@ type GoogleWorkspaceOperation =
   | "drive-upload"
   | "sheets-append"
   | "gmail-send";
+
+type CenterNotificationTarget = {
+  recipient: string;
+  responseId: string;
+  centerName: string;
+};
 
 function getGoogleApiErrorDetails(error: unknown) {
   if (typeof error !== "object" || error === null) {
@@ -100,6 +107,7 @@ export async function POST(request: Request) {
     const image = formData.get("image");
     const submissionId = formData.get("submissionId");
     const record = parseRecord(formData.get("record"));
+    const publicFormToken = formData.get("publicFormToken");
 
     if (!image || typeof image === "string") {
       return errorResponse("결과지 이미지가 없습니다.", 400);
@@ -120,11 +128,26 @@ export async function POST(request: Request) {
       return errorResponse("접수 정보를 확인할 수 없습니다. 다시 시도해주세요.", 400);
     }
 
+    let centerTarget: CenterNotificationTarget | null = null;
+    if (publicFormToken !== null) {
+      if (typeof publicFormToken !== "string") {
+        return errorResponse("센터 설문 정보를 확인할 수 없습니다.", 400);
+      }
+      centerTarget = await getCenterNotificationTarget(publicFormToken, submissionId);
+      if (!centerTarget) {
+        return errorResponse("센터 설문 정보를 확인할 수 없습니다. 다시 제출해주세요.", 403);
+      }
+    }
+    const storageRecord: ConsultationRecord = {
+      ...record,
+      centerName: centerTarget?.centerName ?? "공통 폼",
+    };
+
     let uploaded;
     try {
       uploaded = await uploadReportImage(
         Buffer.from(await image.arrayBuffer()),
-        record,
+        storageRecord,
       );
     } catch (error) {
       if (error instanceof GoogleDriveConfigurationError) throw error;
@@ -136,14 +159,18 @@ export async function POST(request: Request) {
     }
 
     try {
-      const savedRecord = await appendConsultationRecord(record, uploaded.fileId);
+      const savedRecord = await appendConsultationRecord(storageRecord, uploaded.fileId);
 
       if (!uploaded.notificationSent) {
         try {
           await sendSubmissionNotification({
-            record,
+            record: storageRecord,
             driveFileId: uploaded.fileId,
             receptionNumber: savedRecord.receptionNumber,
+            recipient: centerTarget?.recipient,
+            responseUrl: centerTarget
+              ? `${getRequestOrigin(request)}/admin/responses/${centerTarget.responseId}`
+              : undefined,
           });
         } catch (error) {
           if (error instanceof GoogleDriveConfigurationError) throw error;
@@ -163,7 +190,7 @@ export async function POST(request: Request) {
       );
     }
 
-    return NextResponse.json({ fileId: uploaded.fileId });
+    return NextResponse.json({ fileId: uploaded.fileId, notificationEmailSent: true });
   } catch (error) {
     if (error instanceof GoogleDriveConfigurationError) {
       console.error("[reports] Google Drive configuration error", error.message);
@@ -173,4 +200,47 @@ export async function POST(request: Request) {
     console.error("[reports] Unexpected report request error");
     return errorResponse("관리자에게 전송하지 못했어요. 잠시 후 다시 시도해주세요.", 502);
   }
+}
+
+async function getCenterNotificationTarget(
+  publicFormToken: string,
+  submissionId: string,
+): Promise<CenterNotificationTarget | null> {
+  if (!/^[a-zA-Z0-9]{24,128}$/.test(publicFormToken)) return null;
+
+  const supabase = createSupabaseServiceClient();
+  const { data: center, error: centerError } = await supabase
+    .from("centers")
+    .select("id, name, admin_email")
+    .eq("public_form_token", publicFormToken)
+    .eq("public_form_status", "active")
+    .maybeSingle();
+  if (centerError || !center?.admin_email) return null;
+
+  const { data: response, error: responseError } = await supabase
+    .from("survey_responses")
+    .select("id")
+    .eq("center_id", center.id)
+    .eq("submission_id", submissionId)
+    .maybeSingle();
+  if (responseError || !response) return null;
+
+  return {
+    recipient: center.admin_email,
+    responseId: response.id,
+    centerName: center.name,
+  };
+}
+
+function getRequestOrigin(request: Request) {
+  const configuredOrigin = process.env.APP_ORIGIN?.trim();
+  if (configuredOrigin) {
+    try {
+      const url = new URL(configuredOrigin);
+      if (url.protocol === "http:" || url.protocol === "https:") return url.origin;
+    } catch {
+      // 현재 요청 URL을 사용한다.
+    }
+  }
+  return new URL(request.url).origin;
 }
