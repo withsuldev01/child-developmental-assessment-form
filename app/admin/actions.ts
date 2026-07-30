@@ -5,6 +5,7 @@ import { revalidatePath } from "next/cache";
 
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { sendCenterNotificationTestEmail } from "@/lib/google-drive";
+import { requireActiveCenterAdmin } from "@/lib/auth";
 
 export type AuthActionState = {
   error?: string;
@@ -121,6 +122,17 @@ export async function signIn(
     return { error: "이메일 또는 비밀번호가 올바르지 않습니다." };
   }
 
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  const { data: center } = user
+    ? await supabase.from("centers").select("account_status").eq("owner_id", user.id).maybeSingle()
+    : { data: null };
+  if (center?.account_status === "suspended") {
+    await supabase.auth.signOut();
+    return { error: "이 센터 계정은 현재 이용이 중지되어 있습니다. 서비스 운영자에게 문의해주세요." };
+  }
+
   redirect("/admin/dashboard");
 }
 
@@ -131,11 +143,8 @@ export async function signOut() {
 }
 
 export async function regeneratePublicFormLink(): Promise<AuthActionState> {
+  const user = await requireActiveCenterAdmin();
   const supabase = await createSupabaseServerClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) return { error: "로그인 시간이 만료됐어요. 다시 로그인해주세요." };
 
   const token = crypto.randomUUID().replaceAll("-", "");
   const { error } = await supabase
@@ -159,11 +168,8 @@ export async function sendTestNotificationEmail(
 ): Promise<AuthActionState> {
   void _previousState;
   void _formData;
+  const user = await requireActiveCenterAdmin();
   const supabase = await createSupabaseServerClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) return { error: "로그인 시간이 만료됐어요. 다시 로그인해주세요." };
 
   const { data: center, error } = await supabase
     .from("centers")
@@ -226,6 +232,7 @@ export async function changePassword(
   }
   if (Object.keys(fieldErrors).length > 0) return { fieldErrors };
 
+  await requireActiveCenterAdmin();
   const supabase = await createSupabaseServerClient();
   const {
     data: { user },

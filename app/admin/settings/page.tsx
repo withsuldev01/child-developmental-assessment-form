@@ -1,13 +1,13 @@
 import Link from "next/link";
 import { ArrowLeft, KeyRound } from "lucide-react";
 
-import { requireAdmin } from "@/lib/auth";
+import { requireActiveCenterAdmin } from "@/lib/auth";
 import { Button } from "@/components/ui/button";
 
 export const dynamic = "force-dynamic";
 
 export default async function SettingsPage() {
-  await requireAdmin();
+  await requireActiveCenterAdmin();
 
   return (
     <main className="min-h-dvh bg-stone-50 px-5 py-8 sm:px-8">

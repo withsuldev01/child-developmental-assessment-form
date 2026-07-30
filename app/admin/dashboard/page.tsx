@@ -3,7 +3,7 @@ import { ClipboardList, ExternalLink, Settings } from "lucide-react";
 import { redirect } from "next/navigation";
 
 import { signOut } from "@/app/admin/actions";
-import { requireAdmin } from "@/lib/auth";
+import { requireActiveCenterAdmin } from "@/lib/auth";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { Button } from "@/components/ui/button";
 import { PublicFormLink } from "@/components/admin/public-form-link";
@@ -26,7 +26,7 @@ type Center = {
 };
 
 export default async function AdminDashboardPage() {
-  await requireAdmin();
+  await requireActiveCenterAdmin();
   const supabase = await createSupabaseServerClient();
   const [{ data: center, error: centerError }, { data: responses, error: responseError }] =
     await Promise.all([

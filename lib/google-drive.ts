@@ -2,12 +2,13 @@ import { Readable } from "node:stream";
 
 import { google } from "googleapis";
 
-export class GoogleDriveConfigurationError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "GoogleDriveConfigurationError";
-  }
-}
+import {
+  WorkspaceConfigurationError,
+  createAuthorizedGoogleClient,
+  getWorkspaceSettings,
+} from "@/lib/workspace-settings";
+
+export { WorkspaceConfigurationError as GoogleDriveConfigurationError } from "@/lib/workspace-settings";
 
 type UploadedReport = {
   fileId: string;
@@ -28,33 +29,21 @@ export type ConsultationRecord = {
 function requireEnv(name: string): string {
   const value = process.env[name]?.trim();
   if (!value) {
-    throw new GoogleDriveConfigurationError(`${name} 환경변수가 설정되지 않았습니다.`);
+    throw new WorkspaceConfigurationError(`${name} 환경변수가 설정되지 않았습니다.`);
   }
   return value;
 }
 
-function createOAuthClient() {
-  const auth = new google.auth.OAuth2(
-    requireEnv("GOOGLE_OAUTH_CLIENT_ID"),
-    requireEnv("GOOGLE_OAUTH_CLIENT_SECRET"),
-  );
-  auth.setCredentials({
-    refresh_token: requireEnv("GOOGLE_OAUTH_REFRESH_TOKEN"),
-  });
-
-  return auth;
+async function createDriveClient() {
+  return google.drive({ version: "v3", auth: await createAuthorizedGoogleClient() });
 }
 
-function createDriveClient() {
-  return google.drive({ version: "v3", auth: createOAuthClient() });
+async function createSheetsClient() {
+  return google.sheets({ version: "v4", auth: await createAuthorizedGoogleClient() });
 }
 
-function createSheetsClient() {
-  return google.sheets({ version: "v4", auth: createOAuthClient() });
-}
-
-function createGmailClient() {
-  return google.gmail({ version: "v1", auth: createOAuthClient() });
+async function createGmailClient() {
+  return google.gmail({ version: "v1", auth: await createAuthorizedGoogleClient() });
 }
 
 function buildReportFileName(record: ConsultationRecord): string {
@@ -96,8 +85,8 @@ export async function uploadReportImage(
   image: Buffer,
   record: ConsultationRecord,
 ): Promise<UploadedReport> {
-  const folderId = requireEnv("GOOGLE_DRIVE_FOLDER_ID");
-  const drive = createDriveClient();
+  const { driveFolderId: folderId } = await getWorkspaceSettings();
+  const drive = await createDriveClient();
   const safeSubmissionId = escapeDriveQueryValue(record.submissionId);
 
   const existing = await drive.files.list({
@@ -148,7 +137,7 @@ async function markEmailNotificationSent(
   fileId: string,
   submissionId: string,
 ): Promise<void> {
-  const drive = createDriveClient();
+  const drive = await createDriveClient();
   await drive.files.update({
     fileId,
     requestBody: {
@@ -164,7 +153,7 @@ async function markEmailNotificationSent(
 function getNotificationEmail(): string {
   const email = requireEnv("NOTIFICATION_EMAIL");
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-    throw new GoogleDriveConfigurationError(
+    throw new WorkspaceConfigurationError(
       "NOTIFICATION_EMAIL에 올바른 이메일 주소를 설정해야 합니다.",
     );
   }
@@ -193,7 +182,7 @@ export async function sendSubmissionNotification({
 }): Promise<void> {
   const recipient = recipientOverride ?? getNotificationEmail();
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipient)) {
-    throw new GoogleDriveConfigurationError("알림 수신 이메일 형식이 올바르지 않습니다.");
+    throw new WorkspaceConfigurationError("알림 수신 이메일 형식이 올바르지 않습니다.");
   }
   const reportLink = `https://drive.google.com/file/d/${driveFileId}/view`;
   const subject = `[초기 상담 체크리스트] 접수 #${receptionNumber}`;
@@ -218,7 +207,8 @@ export async function sendSubmissionNotification({
     ].join("\r\n"),
   ).toString("base64url");
 
-  await createGmailClient().users.messages.send({
+  const gmail = await createGmailClient();
+  await gmail.users.messages.send({
     userId: "me",
     requestBody: { raw },
   });
@@ -241,7 +231,7 @@ export async function sendCenterSubmissionEmail({
   responseUrl: string;
 }): Promise<void> {
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipient)) {
-    throw new GoogleDriveConfigurationError("센터 관리자 이메일 형식이 올바르지 않습니다.");
+    throw new WorkspaceConfigurationError("센터 관리자 이메일 형식이 올바르지 않습니다.");
   }
 
   const subject = "[초기 상담 체크리스트] 새 설문이 제출되었습니다";
@@ -267,7 +257,8 @@ export async function sendCenterSubmissionEmail({
     ].join("\r\n"),
   ).toString("base64url");
 
-  await createGmailClient().users.messages.send({
+  const gmail = await createGmailClient();
+  await gmail.users.messages.send({
     userId: "me",
     requestBody: { raw },
   });
@@ -282,7 +273,7 @@ export async function sendCenterNotificationTestEmail({
   dashboardUrl: string;
 }): Promise<void> {
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipient)) {
-    throw new GoogleDriveConfigurationError("센터 관리자 이메일 형식이 올바르지 않습니다.");
+    throw new WorkspaceConfigurationError("센터 관리자 이메일 형식이 올바르지 않습니다.");
   }
 
   const subject = "[초기 상담 체크리스트] 이메일 알림 테스트";
@@ -304,7 +295,8 @@ export async function sendCenterNotificationTestEmail({
     ].join("\r\n"),
   ).toString("base64url");
 
-  await createGmailClient().users.messages.send({
+  const gmail = await createGmailClient();
+  await gmail.users.messages.send({
     userId: "me",
     requestBody: { raw },
   });
@@ -320,7 +312,7 @@ type FirstSheet = {
 };
 
 async function getFirstSheet(
-  sheets: ReturnType<typeof createSheetsClient>,
+  sheets: ReturnType<typeof google.sheets>,
   spreadsheetId: string,
 ): Promise<FirstSheet> {
   const spreadsheet = await sheets.spreadsheets.get({
@@ -365,8 +357,8 @@ export async function appendConsultationRecord(
   record: ConsultationRecord,
   driveFileId: string,
 ): Promise<{ receptionNumber: string }> {
-  const spreadsheetId = requireEnv("GOOGLE_SHEETS_SPREADSHEET_ID");
-  const sheets = createSheetsClient();
+  const { spreadsheetId } = await getWorkspaceSettings();
+  const sheets = await createSheetsClient();
   // 스프레드시트 ID만 설정하면 되도록 첫 번째 탭에 기록한다.
   const firstSheet = await getFirstSheet(sheets, spreadsheetId);
   const sheetName = firstSheet.name;

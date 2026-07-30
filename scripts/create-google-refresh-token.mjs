@@ -5,6 +5,7 @@ import { google } from "googleapis";
 const REDIRECT_URI = "http://localhost:3001/oauth2callback";
 const DRIVE_SCOPE = "https://www.googleapis.com/auth/drive";
 const GMAIL_SEND_SCOPE = "https://www.googleapis.com/auth/gmail.send";
+const USERINFO_EMAIL_SCOPE = "https://www.googleapis.com/auth/userinfo.email";
 
 const clientId = process.env.GOOGLE_OAUTH_CLIENT_ID;
 const clientSecret = process.env.GOOGLE_OAUTH_CLIENT_SECRET;
@@ -20,7 +21,7 @@ const oauth2Client = new google.auth.OAuth2(clientId, clientSecret, REDIRECT_URI
 const authorizationUrl = oauth2Client.generateAuthUrl({
   access_type: "offline",
   prompt: "consent",
-  scope: [DRIVE_SCOPE, GMAIL_SEND_SCOPE],
+  scope: ["openid", USERINFO_EMAIL_SCOPE, DRIVE_SCOPE, GMAIL_SEND_SCOPE],
 });
 
 const server = http.createServer(async (request, response) => {
@@ -64,7 +65,7 @@ const server = http.createServer(async (request, response) => {
 });
 
 server.listen(3001, () => {
-  console.log("다음 URL을 브라우저에서 여세요. 반드시 assessment-bot 계정으로 로그인해야 합니다.\n");
+  console.log("다음 URL을 브라우저에서 여세요. @with-slv.com Workspace 계정으로 로그인하세요.\n");
   console.log(authorizationUrl);
   console.log("\n인증 완료를 기다리는 중입니다: http://localhost:3001/oauth2callback");
 });

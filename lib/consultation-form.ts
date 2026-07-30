@@ -52,6 +52,7 @@ export interface ConsultationForm {
     completedAt: string | null; // 작성 완료 시각 ISO
     submissionId: string | null; // 결과지 Drive 저장의 멱등 키(UUID)
     publicFormToken: string | null; // 센터 공개 설문 링크 토큰
+    consentAt: string | null; // 센터 설문 개인정보 수집·이용 동의 시각
     notificationEmailSent: boolean | null; // 제출 뒤 센터 관리자 알림 메일 발송 결과
     version: number;
   };
@@ -81,6 +82,7 @@ export function createEmptyForm(): ConsultationForm {
       // 공개 설문 링크로 시작한 경우에만 기록한다. 서버는 제출 시 이 토큰을 다시
       // 검증해 응답의 center_id를 결정하므로 클라이언트의 센터 정보는 신뢰하지 않는다.
       publicFormToken: null,
+      consentAt: null,
       notificationEmailSent: null,
       version: FORM_VERSION,
     },
@@ -225,9 +227,10 @@ export function useConsultationForm() {
   }, []);
 
   /** 다른 센터의 공개 링크로 시작하면 이전 작성 내용을 즉시 폐기한다. */
-  const startCenterForm = React.useCallback((publicFormToken: string) => {
+  const startCenterForm = React.useCallback((publicFormToken: string, consentAt: string) => {
     const next = createEmptyForm();
     next.meta.publicFormToken = publicFormToken;
+    next.meta.consentAt = consentAt;
     setStore(next);
   }, []);
 

@@ -4,6 +4,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { getSupabaseConfig, hasSupabaseConfig } from "@/lib/supabase/config";
 
 const AUTH_PATHS = ["/admin/login", "/admin/signup"];
+const SUPER_AUTH_PATH = "/super/login";
 
 function withoutCache(response: NextResponse) {
   response.headers.set("Cache-Control", "private, no-store, max-age=0");
@@ -43,6 +44,12 @@ export async function proxy(request: NextRequest) {
     return withoutCache(NextResponse.redirect(loginUrl));
   }
 
+  if (pathname.startsWith("/super") && pathname !== SUPER_AUTH_PATH && !user) {
+    const loginUrl = new URL(SUPER_AUTH_PATH, request.url);
+    loginUrl.searchParams.set("next", pathname);
+    return withoutCache(NextResponse.redirect(loginUrl));
+  }
+
   if (AUTH_PATHS.includes(pathname) && user) {
     return withoutCache(
       NextResponse.redirect(new URL("/admin/dashboard", request.url)),
@@ -53,5 +60,5 @@ export async function proxy(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/admin/:path*"],
+  matcher: ["/admin/:path*", "/super/:path*"],
 };

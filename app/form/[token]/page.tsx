@@ -19,6 +19,7 @@ export default async function CenterFormPage({
     .select("name, phone, public_form_token")
     .eq("public_form_token", token)
     .eq("public_form_status", "active")
+    .eq("account_status", "active")
     .maybeSingle();
 
   if (error || !center) notFound();

@@ -22,3 +22,20 @@ export async function requireAdmin() {
   if (!user) redirect("/admin/login");
   return user;
 }
+
+/** 일시중지되지 않은 센터 관리자만 센터 데이터에 접근할 수 있다. */
+export async function requireActiveCenterAdmin() {
+  const user = await requireAdmin();
+  const supabase = await createSupabaseServerClient();
+  const { data, error } = await supabase
+    .from("centers")
+    .select("account_status")
+    .eq("owner_id", user.id)
+    .maybeSingle();
+
+  if (error) throw new Error("센터 계정 상태를 확인하지 못했습니다.");
+  if (data?.account_status === "suspended") {
+    redirect("/admin/login?error=suspended");
+  }
+  return user;
+}

@@ -3,12 +3,12 @@ import { ArrowLeft } from "lucide-react";
 
 import { PasswordForm } from "@/components/admin/password-form";
 import { Button } from "@/components/ui/button";
-import { requireAdmin } from "@/lib/auth";
+import { requireActiveCenterAdmin } from "@/lib/auth";
 
 export const dynamic = "force-dynamic";
 
 export default async function PasswordSettingsPage() {
-  await requireAdmin();
+  await requireActiveCenterAdmin();
 
   return (
     <main className="min-h-dvh bg-stone-50 px-5 py-8 sm:px-8">

@@ -8,6 +8,16 @@ import {
   getSelectedDomains,
 } from "@/lib/questions";
 
+const MEDIA_TIME_OPTIONS = new Set([
+  "under30m",
+  "over30m_under1h",
+  "over1h_under2h",
+  "over2h_under3h",
+  "over3h",
+  "other",
+]);
+const OTHER_MEDIA_TIME_MAX_LENGTH = 80;
+
 type SubmissionPayload = ConsultationForm & {
   calculatedAge: { years: number; months: number };
 };
@@ -27,7 +37,13 @@ function calculateAge(birthDate: string): { years: number; months: number } | nu
   if (!/^\d{4}-\d{2}-\d{2}$/.test(birthDate)) return null;
   const birth = new Date(`${birthDate}T00:00:00.000Z`);
   const now = new Date();
-  if (Number.isNaN(birth.getTime()) || birth > now) return null;
+  if (
+    Number.isNaN(birth.getTime()) ||
+    birth > now ||
+    birth.getUTCFullYear() !== Number(birthDate.slice(0, 4)) ||
+    birth.getUTCMonth() + 1 !== Number(birthDate.slice(5, 7)) ||
+    birth.getUTCDate() !== Number(birthDate.slice(8, 10))
+  ) return null;
 
   let years = now.getUTCFullYear() - birth.getUTCFullYear();
   let months = now.getUTCMonth() - birth.getUTCMonth();
@@ -69,7 +85,20 @@ export function validateSurveySubmission(value: unknown): SubmissionPayload | nu
   }
 
   const calculatedAge = calculateAge(info.birthDate);
-  if (!calculatedAge || !form.meta?.submissionId || !form.meta.startedAt) return null;
+  const lifestyle = form.section05_lifestyle;
+  if (
+    !calculatedAge ||
+    !form.meta?.submissionId ||
+    !form.meta.startedAt ||
+    !form.meta.publicFormToken ||
+    typeof form.meta.consentAt !== "string" ||
+    Number.isNaN(new Date(form.meta.consentAt).getTime()) ||
+    !lifestyle ||
+    !MEDIA_TIME_OPTIONS.has(lifestyle.mediaTime ?? "") ||
+    typeof lifestyle.mediaTimeOtherText !== "string" ||
+    lifestyle.mediaTimeOtherText.length > OTHER_MEDIA_TIME_MAX_LENGTH ||
+    (lifestyle.mediaTime === "other" && !lifestyle.mediaTimeOtherText.trim())
+  ) return null;
   if (
     !hasAnswers(form.section02 ?? {}, SECTION_02_QUESTIONS.map((question) => question.id)) ||
     !hasAnswers(form.section03 ?? {}, SECTION_03_QUESTIONS.map((question) => question.id)) ||

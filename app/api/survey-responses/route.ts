@@ -31,6 +31,7 @@ export async function POST(request: Request) {
       .select("id")
       .eq("public_form_token", token)
       .eq("public_form_status", "active")
+      .eq("account_status", "active")
       .maybeSingle();
 
     if (centerError || !center) {

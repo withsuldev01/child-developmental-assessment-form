@@ -4,7 +4,7 @@ import { notFound } from "next/navigation";
 
 import { Button } from "@/components/ui/button";
 import { ResponsePdfActions } from "@/components/admin/response-pdf-actions";
-import { requireAdmin } from "@/lib/auth";
+import { requireActiveCenterAdmin } from "@/lib/auth";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import type { ConsultationForm } from "@/lib/consultation-form";
 import {
@@ -45,7 +45,7 @@ export default async function ResponseDetailPage({
 }: {
   params: Promise<{ id: string }>;
 }) {
-  await requireAdmin();
+  await requireActiveCenterAdmin();
   const { id } = await params;
   const supabase = await createSupabaseServerClient();
   const { data: response, error } = await supabase
@@ -151,6 +151,7 @@ function toPrintableForm(
       completedAt: submittedAt,
       submissionId: null,
       publicFormToken: null,
+      consentAt: null,
       notificationEmailSent: null,
       version: 3,
     },
